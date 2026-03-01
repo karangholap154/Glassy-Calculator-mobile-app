@@ -1,9 +1,8 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import {
   StyleSheet,
   Text,
   View,
-  useColorScheme,
   TouchableOpacity,
   Platform,
 } from "react-native";
@@ -15,13 +14,12 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-  withTiming,
-  runOnJS,
 } from "react-native-reanimated";
 import { Feather } from "@expo/vector-icons";
 
 import Colors from "@/constants/colors";
 import CalcButton, { ButtonVariant } from "@/components/CalcButton";
+import HistorySheet from "@/components/HistorySheet";
 import {
   CalcState,
   initialState,
@@ -32,123 +30,61 @@ import {
   handleClear,
   handleToggleSign,
   handlePercent,
-  Operator,
 } from "@/lib/calculator";
+import {
+  HistoryEntry,
+  loadHistory,
+  saveHistoryEntry,
+  clearHistory,
+} from "@/lib/history";
 
-// ─── Button grid definition ────────────────────────────────────────────────
+// ─── Button grid definition ───────────────────────────────────────────────────
 
 type ButtonDef = {
   label: string;
   variant: ButtonVariant;
   action: (state: CalcState) => CalcState;
+  isEquals?: boolean;
 };
 
 const ROWS: ButtonDef[][] = [
   [
-    {
-      label: "AC",
-      variant: "top",
-      action: () => handleClear(),
-    },
-    {
-      label: "+/-",
-      variant: "top",
-      action: (s) => handleToggleSign(s),
-    },
-    {
-      label: "%",
-      variant: "top",
-      action: (s) => handlePercent(s),
-    },
-    {
-      label: "÷",
-      variant: "operator",
-      action: (s) => handleOperator(s, "÷"),
-    },
+    { label: "AC", variant: "top", action: () => handleClear() },
+    { label: "+/-", variant: "top", action: (s) => handleToggleSign(s) },
+    { label: "%", variant: "top", action: (s) => handlePercent(s) },
+    { label: "÷", variant: "operator", action: (s) => handleOperator(s, "÷") },
   ],
   [
-    {
-      label: "7",
-      variant: "number",
-      action: (s) => handleDigit(s, "7"),
-    },
-    {
-      label: "8",
-      variant: "number",
-      action: (s) => handleDigit(s, "8"),
-    },
-    {
-      label: "9",
-      variant: "number",
-      action: (s) => handleDigit(s, "9"),
-    },
-    {
-      label: "×",
-      variant: "operator",
-      action: (s) => handleOperator(s, "×"),
-    },
+    { label: "7", variant: "number", action: (s) => handleDigit(s, "7") },
+    { label: "8", variant: "number", action: (s) => handleDigit(s, "8") },
+    { label: "9", variant: "number", action: (s) => handleDigit(s, "9") },
+    { label: "×", variant: "operator", action: (s) => handleOperator(s, "×") },
   ],
   [
-    {
-      label: "4",
-      variant: "number",
-      action: (s) => handleDigit(s, "4"),
-    },
-    {
-      label: "5",
-      variant: "number",
-      action: (s) => handleDigit(s, "5"),
-    },
-    {
-      label: "6",
-      variant: "number",
-      action: (s) => handleDigit(s, "6"),
-    },
-    {
-      label: "−",
-      variant: "operator",
-      action: (s) => handleOperator(s, "−"),
-    },
+    { label: "4", variant: "number", action: (s) => handleDigit(s, "4") },
+    { label: "5", variant: "number", action: (s) => handleDigit(s, "5") },
+    { label: "6", variant: "number", action: (s) => handleDigit(s, "6") },
+    { label: "−", variant: "operator", action: (s) => handleOperator(s, "−") },
   ],
   [
-    {
-      label: "1",
-      variant: "number",
-      action: (s) => handleDigit(s, "1"),
-    },
-    {
-      label: "2",
-      variant: "number",
-      action: (s) => handleDigit(s, "2"),
-    },
-    {
-      label: "3",
-      variant: "number",
-      action: (s) => handleDigit(s, "3"),
-    },
-    {
-      label: "+",
-      variant: "operator",
-      action: (s) => handleOperator(s, "+"),
-    },
+    { label: "1", variant: "number", action: (s) => handleDigit(s, "1") },
+    { label: "2", variant: "number", action: (s) => handleDigit(s, "2") },
+    { label: "3", variant: "number", action: (s) => handleDigit(s, "3") },
+    { label: "+", variant: "operator", action: (s) => handleOperator(s, "+") },
   ],
 ];
 
-// Bottom row has special zero button spanning 2 columns
 const BOTTOM_ROW_EXTRAS: ButtonDef[] = [
-  {
-    label: ".",
-    variant: "number",
-    action: (s) => handleDecimal(s),
-  },
+  { label: ".", variant: "number", action: (s) => handleDecimal(s) },
   {
     label: "=",
     variant: "equals",
     action: (s) => handleEquals(s),
+    isEquals: true,
   },
 ];
 
-// ─── Display scaling helper ────────────────────────────────────────────────
+// ─── Display font size helper ─────────────────────────────────────────────────
 
 function getDisplayFontSize(value: string): number {
   const len = value.length;
@@ -158,28 +94,25 @@ function getDisplayFontSize(value: string): number {
   return 28;
 }
 
-// ─── Main Screen ─────────────────────────────────────────────────────────────
+// ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function CalculatorScreen() {
   const [calcState, setCalcState] = useState<CalcState>(initialState);
   const [isDark, setIsDark] = useState(false);
-  const systemScheme = useColorScheme();
+  const [historyVisible, setHistoryVisible] = useState(false);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const insets = useSafeAreaInsets();
-
   const theme = isDark ? Colors.dark : Colors.light;
   const displayScale = useSharedValue(1);
 
+  // Load history on mount
+  useEffect(() => {
+    loadHistory().then(setHistory);
+  }, []);
+
   const gradients = isDark
-    ? ([
-        Colors.dark.gradientStart,
-        Colors.dark.gradientMid,
-        Colors.dark.gradientEnd,
-      ] as const)
-    : ([
-        Colors.light.gradientStart,
-        Colors.light.gradientMid,
-        Colors.light.gradientEnd,
-      ] as const);
+    ? [Colors.dark.gradientStart, Colors.dark.gradientMid, Colors.dark.gradientEnd]
+    : [Colors.light.gradientStart, Colors.light.gradientMid, Colors.light.gradientEnd];
 
   const displayAnimStyle = useAnimatedStyle(() => ({
     transform: [{ scale: displayScale.value }],
@@ -191,10 +124,27 @@ export default function CalculatorScreen() {
     });
   }, []);
 
+  /**
+   * Core dispatch: run the action, optionally record history when = completes.
+   */
   const dispatch = useCallback(
-    (action: (state: CalcState) => CalcState) => {
+    (action: (state: CalcState) => CalcState, isEquals = false) => {
       setCalcState((prev) => {
         const next = action(prev);
+
+        // Record to history when = was pressed and we had a full expression
+        if (
+          isEquals &&
+          next.justEvaluated &&
+          !next.operator &&
+          prev.operator &&
+          prev.previous !== "" &&
+          next.display !== "Error"
+        ) {
+          const expression = `${prev.previous} ${prev.operator} ${prev.display}`;
+          saveHistoryEntry(expression, next.display).then(setHistory);
+        }
+
         return next;
       });
       triggerDisplayFlash();
@@ -209,61 +159,99 @@ export default function CalculatorScreen() {
     setIsDark((d) => !d);
   };
 
+  const openHistory = () => {
+    if (Platform.OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    setHistoryVisible(true);
+  };
+
+  /** When user taps a history result, load it into the display */
+  const handleSelectHistory = (result: string) => {
+    setCalcState({
+      ...initialState,
+      display: result,
+      justEvaluated: true,
+    });
+  };
+
+  const handleClearHistory = async () => {
+    await clearHistory();
+    setHistory([]);
+  };
+
   const previousExpression =
     calcState.operator && calcState.previous
       ? `${calcState.previous} ${calcState.operator}`
       : "";
 
   return (
-    <LinearGradient
-      colors={gradients as unknown as string[]}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={StyleSheet.absoluteFill}
-    >
+    <>
+      <LinearGradient
+        colors={gradients as string[]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+
       <View
         style={[
           styles.container,
           {
             paddingTop: insets.top + (Platform.OS === "web" ? 67 : 0),
-            paddingBottom: insets.bottom + (Platform.OS === "web" ? 34 : 0),
+            paddingBottom: insets.bottom + (Platform.OS === "web" ? 34 : 16),
           },
         ]}
       >
-        {/* Theme toggle */}
-        <TouchableOpacity
+        {/* ── Top toolbar ───────────────── */}
+        <View
           style={[
-            styles.themeToggle,
-            { backgroundColor: theme.glass, borderColor: theme.glassBorder },
+            styles.toolbar,
+            { top: insets.top + (Platform.OS === "web" ? 67 : 0) },
           ]}
-          onPress={toggleDark}
-          accessibilityRole="button"
-          accessibilityLabel={isDark ? "Switch to light mode" : "Switch to dark mode"}
         >
-          <Feather
-            name={isDark ? "sun" : "moon"}
-            size={18}
-            color={theme.displayText}
-          />
-        </TouchableOpacity>
+          {/* History button */}
+          <TouchableOpacity
+            style={[
+              styles.toolbarBtn,
+              { backgroundColor: theme.glass, borderColor: theme.glassBorder },
+            ]}
+            onPress={openHistory}
+            accessibilityRole="button"
+            accessibilityLabel="View history"
+          >
+            <Feather name="clock" size={18} color={theme.displayText} />
+          </TouchableOpacity>
 
-        {/* ── Glassmorphism Calculator Card ─────── */}
+          {/* Dark mode toggle */}
+          <TouchableOpacity
+            style={[
+              styles.toolbarBtn,
+              { backgroundColor: theme.glass, borderColor: theme.glassBorder },
+            ]}
+            onPress={toggleDark}
+            accessibilityRole="button"
+            accessibilityLabel={isDark ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            <Feather
+              name={isDark ? "sun" : "moon"}
+              size={18}
+              color={theme.displayText}
+            />
+          </TouchableOpacity>
+        </View>
+
+        {/* ── Calculator Card ───────────── */}
         <View style={styles.cardWrapper}>
           {Platform.OS === "ios" ? (
             <BlurView
               intensity={isDark ? 25 : 60}
               tint={isDark ? "dark" : "light"}
-              style={[
-                styles.card,
-                {
-                  borderColor: theme.glassBorder,
-                },
-              ]}
+              style={[styles.card, { borderColor: theme.glassBorder }]}
             >
               <CardContents
                 calcState={calcState}
                 theme={theme}
-                isDark={isDark}
                 previousExpression={previousExpression}
                 displayAnimStyle={displayAnimStyle}
                 dispatch={dispatch}
@@ -273,7 +261,6 @@ export default function CalculatorScreen() {
             <View
               style={[
                 styles.card,
-                styles.cardAndroid,
                 {
                   borderColor: theme.glassBorder,
                   backgroundColor: theme.glass,
@@ -283,7 +270,6 @@ export default function CalculatorScreen() {
               <CardContents
                 calcState={calcState}
                 theme={theme}
-                isDark={isDark}
                 previousExpression={previousExpression}
                 displayAnimStyle={displayAnimStyle}
                 dispatch={dispatch}
@@ -292,25 +278,33 @@ export default function CalculatorScreen() {
           )}
         </View>
       </View>
-    </LinearGradient>
+
+      {/* ── History Sheet ─────────────── */}
+      <HistorySheet
+        visible={historyVisible}
+        isDark={isDark}
+        history={history}
+        onClose={() => setHistoryVisible(false)}
+        onSelect={handleSelectHistory}
+        onClear={handleClearHistory}
+      />
+    </>
   );
 }
 
-// ─── Card Contents (shared iOS/Android) ──────────────────────────────────────
+// ─── Card Contents ────────────────────────────────────────────────────────────
 
 interface CardContentsProps {
   calcState: CalcState;
   theme: typeof Colors.light;
-  isDark: boolean;
   previousExpression: string;
   displayAnimStyle: object;
-  dispatch: (action: (state: CalcState) => CalcState) => void;
+  dispatch: (action: (state: CalcState) => CalcState, isEquals?: boolean) => void;
 }
 
 function CardContents({
   calcState,
   theme,
-  isDark,
   previousExpression,
   displayAnimStyle,
   dispatch,
@@ -319,7 +313,7 @@ function CardContents({
 
   return (
     <View style={styles.cardInner}>
-      {/* ─ Display ─ */}
+      {/* Display */}
       <View style={styles.displayContainer}>
         <Text
           style={[styles.previousExpression, { color: theme.displaySubText }]}
@@ -331,10 +325,7 @@ function CardContents({
           style={[
             styles.displayValue,
             displayAnimStyle,
-            {
-              color: theme.displayText,
-              fontSize: displayFontSize,
-            },
+            { color: theme.displayText, fontSize: displayFontSize },
           ]}
           numberOfLines={1}
           adjustsFontSizeToFit
@@ -343,7 +334,7 @@ function CardContents({
         </Animated.Text>
       </View>
 
-      {/* ─ Buttons ─ */}
+      {/* Button rows */}
       <View style={styles.buttonsContainer}>
         {ROWS.map((row, rowIdx) => (
           <View key={rowIdx} style={styles.row}>
@@ -353,13 +344,13 @@ function CardContents({
                 label={btn.label}
                 variant={btn.variant}
                 colors={theme}
-                onPress={() => dispatch(btn.action)}
+                onPress={() => dispatch(btn.action, !!btn.isEquals)}
               />
             ))}
           </View>
         ))}
 
-        {/* Bottom row: 0 (wide) . = */}
+        {/* Bottom row: 0 (wide)  .  = */}
         <View style={styles.row}>
           <CalcButton
             label="0"
@@ -373,7 +364,7 @@ function CardContents({
               label={btn.label}
               variant={btn.variant}
               colors={theme}
-              onPress={() => dispatch(btn.action)}
+              onPress={() => dispatch(btn.action, !!btn.isEquals)}
             />
           ))}
         </View>
@@ -382,26 +373,28 @@ function CardContents({
   );
 }
 
-// ─── Styles ──────────────────────────────────────────────────────────────────
+// ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     justifyContent: "flex-end",
     paddingHorizontal: 16,
-    paddingBottom: 24,
   },
-  themeToggle: {
+  toolbar: {
     position: "absolute",
-    top: Platform.OS === "web" ? 67 + 16 : 16,
-    right: 24,
+    right: 20,
+    flexDirection: "row",
+    gap: 10,
+    zIndex: 10,
+  },
+  toolbarBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-    zIndex: 10,
   },
   cardWrapper: {
     borderRadius: 32,
@@ -417,7 +410,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     overflow: "hidden",
   },
-  cardAndroid: {},
   cardInner: {
     paddingHorizontal: 10,
     paddingTop: 16,
@@ -441,13 +433,9 @@ const styles = StyleSheet.create({
     fontFamily: "Poppins_300Light",
     fontWeight: "300",
     letterSpacing: -1,
-    lineHeight: undefined,
   },
-  buttonsContainer: {
-    gap: 0,
-  },
+  buttonsContainer: {},
   row: {
     flexDirection: "row",
-    marginBottom: 0,
   },
 });
